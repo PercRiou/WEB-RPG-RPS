@@ -26,10 +26,30 @@ jobs:
 
       - name: Verify export files
         run: |
-          test -s index.html
-          test -s index.js
-          test -s index.wasm
-          test -s index.pck
+          python3 - <<'PY'
+          import json
+          import re
+          from pathlib import Path
+
+          html = Path("index.html").read_text(encoding="utf-8")
+          match = re.search(r"const GODOT_CONFIG = (\{.*?\});", html)
+          if not match:
+              raise SystemExit("index.html has no Godot configuration")
+          config = json.loads(match.group(1))
+          executable = config.get("executable")
+          if not executable:
+              raise SystemExit("Godot executable name is missing")
+          required = {f"{executable}.js", *config.get("fileSizes", {}).keys()}
+          for name in sorted(required):
+              path = Path(name)
+              if not path.is_file() or path.stat().st_size == 0:
+                  raise SystemExit(f"Missing export asset: {name}")
+          for name, expected_size in config.get("fileSizes", {}).items():
+              actual_size = Path(name).stat().st_size
+              if actual_size != expected_size:
+                  raise SystemExit(f"Size mismatch for {name}: HTML={expected_size}, file={actual_size}")
+          print(f"Verified {len(required)} assets for {executable}.")
+          PY
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
