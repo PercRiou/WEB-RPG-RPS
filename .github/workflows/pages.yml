@@ -59,3 +59,41 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: Smoke test deployed game and report delivery
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          python3 -m pip install --quiet playwright
+          python3 -m playwright install --with-deps chromium
+          python3 - <<'PY'
+          import os
+          import time
+          import urllib.request
+          from playwright.sync_api import sync_playwright
+
+          base = os.environ["PAGE_URL"].rstrip("/") + "/"
+          errors = []
+          with sync_playwright() as p:
+              browser = p.chromium.launch()
+              page = browser.new_page()
+              page.on("pageerror", lambda error: errors.append(str(error)))
+              response = page.goto(base, wait_until="domcontentloaded", timeout=120_000)
+              if response is None or response.status >= 400:
+                  raise SystemExit(f"Game page request failed: {getattr(response, 'status', 'no response')}")
+              page.locator("canvas").wait_for(state="visible", timeout=30_000)
+              page.wait_for_timeout(15_000)
+              canvas = page.locator("canvas").bounding_box()
+              if not canvas or canvas["width"] < 100 or canvas["height"] < 100:
+                  raise SystemExit("Godot canvas did not reach a usable size")
+              if errors:
+                  raise SystemExit("JavaScript runtime errors: " + "; ".join(errors))
+              timing = page.evaluate("() => ({load: Math.round(performance.getEntriesByType('navigation')[0].loadEventEnd), resources: performance.getEntriesByType('resource').map(r => ({name: new URL(r.name).pathname.split('/').pop(), transfer: r.transferSize, encoded: r.encodedBodySize, decoded: r.decodedBodySize})).filter(r => /\\.(wasm|pck|js)$/.test(r.name))})")
+              print("Browser load metrics:", timing)
+              browser.close()
+
+          for asset in ("index.wasm", "index.pck", "index.js"):
+              request = urllib.request.Request(base + asset, method="HEAD")
+              with urllib.request.urlopen(request, timeout=30) as result:
+                  print(f"{asset}: status={result.status}, content-type={result.headers.get('Content-Type')}, content-encoding={result.headers.get('Content-Encoding', 'identity')}")
+          PY
